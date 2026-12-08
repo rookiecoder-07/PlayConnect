@@ -1,0 +1,40 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "playconnect-b6e0e",
+          "appId": "1:415093248755:android:fb46f4b336f423c7309d86",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "playconnect-b6e0e",
+          "configurations": {
+            "android": "1:415093248755:android:fb46f4b336f423c7309d86",
+            "ios": "1:415093248755:ios:7ca230a3c44f4fb9309d86",
+            "macos": "1:415093248755:ios:7ca230a3c44f4fb9309d86",
+            "web": "1:415093248755:web:7f95e4154ae41154309d86",
+            "windows": "1:415093248755:web:b54cf66704e591f1309d86"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "auth": {
+      "port": 9099
+    },
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8085
+    },
+    "ui": {
+      "enabled": false
+    }
+  }
+}

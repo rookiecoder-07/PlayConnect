@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "415093248755",
+    "project_id": "playconnect-b6e0e",
+    "storage_bucket": "playconnect-b6e0e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:415093248755:android:fb46f4b336f423c7309d86",
+        "android_client_info": {
+          "package_name": "com.playconnect.playconnect"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCpIGq96x9f_0wtvNi8LPWibkbccPl-Lb4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

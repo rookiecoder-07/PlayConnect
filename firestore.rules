@@ -1,0 +1,343 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidTurfId(turfId) {
+      return turfId is string
+        && turfId.matches('^[a-z0-9_]+$')
+        && !turfId.matches('.*__.*');
+    }
+
+    function isValidSlot(slot) {
+      return slot is string
+        && slot.matches('^(0[1-9]|1[0-2]):[0-5][0-9] (AM|PM) - (0[1-9]|1[0-2]):[0-5][0-9] (AM|PM)$');
+    }
+
+    function canonicalLockId(turfId, slot) {
+      return turfId + '__' + slot;
+    }
+
+    // 1. User Profiles: owner-only access with strict field validation
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+
+      allow create: if isOwner(userId)
+        && request.resource.data.keys().hasAll([
+          'name', 'email', 'phone', 'favoriteSport',
+          'skillLevel', 'bio', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'name', 'email', 'phone', 'favoriteSport',
+          'skillLevel', 'bio', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.email is string
+        && request.resource.data.phone is string
+        && request.resource.data.favoriteSport is string
+        && request.resource.data.skillLevel is string
+        && request.resource.data.bio is string
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'phone', 'favoriteSport', 'skillLevel', 'bio', 'updatedAt'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.phone is string
+        && request.resource.data.favoriteSport is string
+        && request.resource.data.skillLevel is string
+        && request.resource.data.bio is string
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // 2. Bookings: owner-only read, atomic create with canonical lock + availability, cancel-only update
+    match /bookings/{bookingId} {
+      allow read: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll([
+          'bookingId', 'slotLockId', 'turfId', 'turfName', 'sport',
+          'slot', 'price', 'userId', 'userName', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'bookingId', 'slotLockId', 'turfId', 'turfName', 'sport',
+          'slot', 'price', 'userId', 'userName', 'status', 'createdAt'
+        ])
+        && request.resource.data.bookingId == bookingId
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'Active'
+        && isValidTurfId(request.resource.data.turfId)
+        && isValidSlot(request.resource.data.slot)
+        && request.resource.data.slotLockId == canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        )
+        && request.resource.data.turfName is string
+        && request.resource.data.turfName.size() > 0
+        && request.resource.data.sport is string
+        && request.resource.data.sport.size() > 0
+        && request.resource.data.userName is string
+        && request.resource.data.price is number
+        && request.resource.data.price > 0
+        && request.resource.data.createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/slot_locks/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        )))
+        && getAfter(/databases/$(database)/documents/slot_locks/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.bookingId == bookingId
+        && getAfter(/databases/$(database)/documents/slot_locks/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/slot_locks/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.turfId == request.resource.data.turfId
+        && getAfter(/databases/$(database)/documents/slot_locks/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.slot == request.resource.data.slot
+        && getAfter(/databases/$(database)/documents/slot_locks/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.isActive == true
+        && existsAfter(/databases/$(database)/documents/slot_availability/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        )))
+        && getAfter(/databases/$(database)/documents/slot_availability/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.turfId == request.resource.data.turfId
+        && getAfter(/databases/$(database)/documents/slot_availability/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.slot == request.resource.data.slot
+        && getAfter(/databases/$(database)/documents/slot_availability/$(canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        ))).data.isActive == true;
+
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && resource.data.status == 'Active'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'Cancelled'
+        && !existsAfter(/databases/$(database)/documents/slot_locks/$(canonicalLockId(
+          resource.data.turfId,
+          resource.data.slot
+        )))
+        && !existsAfter(/databases/$(database)/documents/slot_availability/$(canonicalLockId(
+          resource.data.turfId,
+          resource.data.slot
+        )));
+
+      allow delete: if false;
+    }
+
+    // 3. Private Slot Locks: owner-only read (or non-existent doc check in tx), canonical atomic create, strict cancel-coupled delete
+    match /slot_locks/{lockId} {
+      allow read: if isSignedIn()
+        && (resource == null || resource.data.userId == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll([
+          'turfId', 'slot', 'bookingId', 'userId', 'isActive', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'turfId', 'slot', 'bookingId', 'userId', 'isActive', 'updatedAt'
+        ])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.isActive == true
+        && isValidTurfId(request.resource.data.turfId)
+        && isValidSlot(request.resource.data.slot)
+        && lockId == canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        )
+        && request.resource.data.bookingId is string
+        && request.resource.data.bookingId.size() > 0
+        && request.resource.data.updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.bookingId == request.resource.data.bookingId
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.slotLockId == lockId
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.status == 'Active'
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.turfId == request.resource.data.turfId
+        && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.slot == request.resource.data.slot
+        && existsAfter(/databases/$(database)/documents/slot_availability/$(lockId))
+        && getAfter(/databases/$(database)/documents/slot_availability/$(lockId)).data.turfId == request.resource.data.turfId
+        && getAfter(/databases/$(database)/documents/slot_availability/$(lockId)).data.slot == request.resource.data.slot
+        && getAfter(/databases/$(database)/documents/slot_availability/$(lockId)).data.isActive == true;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && resource.data.bookingId is string
+        && exists(/databases/$(database)/documents/bookings/$(resource.data.bookingId))
+        && existsAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId))
+        && getAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.status == 'Cancelled'
+        && getAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.slotLockId == lockId
+        && getAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.bookingId == resource.data.bookingId
+        && getAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.userId == resource.data.userId
+        && getAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.turfId == resource.data.turfId
+        && getAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.slot == resource.data.slot
+        && !existsAfter(/databases/$(database)/documents/slot_availability/$(lockId));
+    }
+
+    // 4. Public Slot Availability: signed-in read-only availability (no userId/bookingId)
+    match /slot_availability/{lockId} {
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['turfId', 'slot', 'isActive'])
+        && request.resource.data.keys().hasOnly(['turfId', 'slot', 'isActive'])
+        && isValidTurfId(request.resource.data.turfId)
+        && isValidSlot(request.resource.data.slot)
+        && request.resource.data.isActive == true
+        && lockId == canonicalLockId(
+          request.resource.data.turfId,
+          request.resource.data.slot
+        )
+        && existsAfter(/databases/$(database)/documents/slot_locks/$(lockId))
+        && getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.turfId == request.resource.data.turfId
+        && getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.slot == request.resource.data.slot
+        && getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.isActive == true
+        && getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.userId == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/bookings/$(
+          getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.bookingId
+        ))
+        && getAfter(/databases/$(database)/documents/bookings/$(
+          getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.bookingId
+        )).data.status == 'Active'
+        && getAfter(/databases/$(database)/documents/bookings/$(
+          getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.bookingId
+        )).data.slotLockId == lockId
+        && getAfter(/databases/$(database)/documents/bookings/$(
+          getAfter(/databases/$(database)/documents/slot_locks/$(lockId)).data.bookingId
+        )).data.userId == request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && exists(/databases/$(database)/documents/slot_locks/$(lockId))
+        && get(/databases/$(database)/documents/slot_locks/$(lockId)).data.userId == request.auth.uid
+        && !existsAfter(/databases/$(database)/documents/slot_locks/$(lockId));
+    }
+
+    // 5. Matches: signed-in read, host create/cancel, atomic participant join/leave
+    match /matches/{matchId} {
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll([
+          'matchId', 'title', 'sport', 'turfId', 'turfName', 'location',
+          'date', 'time', 'skillLevel', 'description', 'totalPlayersRequired',
+          'participantIds', 'participantNames', 'creatorId', 'creatorName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'matchId', 'title', 'sport', 'turfId', 'turfName', 'location',
+          'date', 'time', 'skillLevel', 'description', 'totalPlayersRequired',
+          'participantIds', 'participantNames', 'creatorId', 'creatorName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.matchId == matchId
+        && request.resource.data.creatorId == request.auth.uid
+        && request.resource.data.creatorName is string
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 3
+        && request.resource.data.sport in ['Football', 'Cricket']
+        && request.resource.data.turfId is string
+        && request.resource.data.turfName is string
+        && request.resource.data.location is string
+        && request.resource.data.location.size() > 0
+        && request.resource.data.date is timestamp
+        && request.resource.data.time is string
+        && request.resource.data.time.size() > 0
+        && request.resource.data.skillLevel in ['Any', 'Beginner', 'Intermediate', 'Advanced']
+        && request.resource.data.description is string
+        && request.resource.data.totalPlayersRequired is int
+        && request.resource.data.totalPlayersRequired >= 2
+        && request.resource.data.totalPlayersRequired <= 30
+        && request.resource.data.participantIds == [request.auth.uid]
+        && request.resource.data.participantNames is list
+        && request.resource.data.participantNames.size() == 1
+        && request.resource.data.status == 'Open'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isSignedIn() && (
+        // Host cancellation
+        (
+          resource.data.creatorId == request.auth.uid
+          && resource.data.status != 'Cancelled'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status == 'Cancelled'
+          && request.resource.data.updatedAt == request.time
+        )
+        ||
+        // Participant join
+        (
+          resource.data.status == 'Open'
+          && resource.data.creatorId != request.auth.uid
+          && !(request.auth.uid in resource.data.participantIds)
+          && resource.data.participantIds.size() < resource.data.totalPlayersRequired
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'participantIds', 'participantNames', 'status', 'updatedAt'
+          ])
+          && request.resource.data.participantIds == resource.data.participantIds.concat([request.auth.uid])
+          && request.resource.data.participantNames is list
+          && request.resource.data.participantNames.size() == request.resource.data.participantIds.size()
+          && request.resource.data.status == (
+            request.resource.data.participantIds.size() >= resource.data.totalPlayersRequired
+              ? 'Full'
+              : 'Open'
+          )
+          && request.resource.data.updatedAt == request.time
+        )
+        ||
+        // Participant leave
+        (
+          resource.data.status != 'Cancelled'
+          && resource.data.creatorId != request.auth.uid
+          && (request.auth.uid in resource.data.participantIds)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'participantIds', 'participantNames', 'status', 'updatedAt'
+          ])
+          && !(request.auth.uid in request.resource.data.participantIds)
+          && request.resource.data.participantIds.size() == resource.data.participantIds.size() - 1
+          && resource.data.participantIds.hasAll(request.resource.data.participantIds)
+          && request.resource.data.participantNames is list
+          && request.resource.data.participantNames.size() == request.resource.data.participantIds.size()
+          && request.resource.data.status == (
+            request.resource.data.participantIds.size() < resource.data.totalPlayersRequired
+              ? 'Open'
+              : 'Full'
+          )
+          && request.resource.data.updatedAt == request.time
+        )
+      );
+
+      allow delete: if false;
+    }
+  }
+}
